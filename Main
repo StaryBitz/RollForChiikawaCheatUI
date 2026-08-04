@@ -1,6 +1,7 @@
 --[[
-	Chiikawa Cheat UI — OP Edition
-	Executor paste-and-run. Toggle menu: RightCtrl or RightShift.
+	Chiikawa Cheat UI — Server-Side Edition
+	Every action fires a real remote the server processes (no fake attributes/visuals).
+	Toggle menu: RightCtrl or RightShift.
 ]]
 
 if game:GetService("RunService"):IsServer() then return end
@@ -14,7 +15,7 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
 
 -- =========================================================
--- Remote helpers
+-- Remote helpers (only real server remotes)
 -- =========================================================
 local function RS(name)
 	return ReplicatedStorage:FindFirstChild(name)
@@ -36,11 +37,10 @@ local function invokeRemote(name, ...)
 	return false, nil
 end
 
--- Holds connection refs so toggles can clean up.
-local _cleanup = {}
+local _cleanup = {}  -- holds connection/thread refs for cleanup
 
 -- =========================================================
--- UI construction
+-- UI shell
 -- =========================================================
 local GUI_NAME = "ChiikawaCheatGUI"
 local existing = PlayerGui:FindFirstChild(GUI_NAME)
@@ -55,7 +55,6 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent         = PlayerGui
 
 local Main = Instance.new("Frame")
-Main.Name             = "Main"
 Main.Position         = UDim2.new(0, 14, 0, 14)
 Main.Size             = UDim2.fromOffset(320, 470)
 Main.BackgroundColor3 = Color3.fromRGB(22, 20, 32)
@@ -73,7 +72,6 @@ stroke.Transparency = 0.2
 stroke.Color        = Color3.fromRGB(140, 100, 230)
 stroke.Parent       = Main
 
--- Title bar
 local TitleBar = Instance.new("Frame")
 TitleBar.Size             = UDim2.new(1, 0, 0, 40)
 TitleBar.BackgroundColor3 = Color3.fromRGB(36, 32, 54)
@@ -92,7 +90,7 @@ Title.Font                   = Enum.Font.FredokaOne
 Title.TextSize               = 18
 Title.TextColor3             = Color3.fromRGB(245, 235, 255)
 Title.TextXAlignment         = Enum.TextXAlignment.Left
-Title.Text                   = "Chiikawa Cheat [OP]"
+Title.Text                   = "Chiikawa Cheat [SERVER]"
 Title.Parent                 = TitleBar
 
 local CloseBtn = Instance.new("TextButton")
@@ -110,29 +108,26 @@ local cc = Instance.new("UICorner")
 cc.CornerRadius = UDim.new(0, 8)
 cc.Parent = CloseBtn
 
--- Scroll list
 local Scroll = Instance.new("ScrollingFrame")
-Scroll.Name                = "Scroll"
-Scroll.Position            = UDim2.new(0, 8, 0, 46)
-Scroll.Size                = UDim2.new(1, -16, 1, -78)
+Scroll.Position               = UDim2.new(0, 8, 0, 46)
+Scroll.Size                   = UDim2.new(1, -16, 1, -78)
 Scroll.BackgroundTransparency = 1
-Scroll.BorderSizePixel     = 0
-Scroll.ScrollBarThickness = 6
-Scroll.CanvasSize         = UDim2.new()
-Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-Scroll.Parent              = Main
+Scroll.BorderSizePixel        = 0
+Scroll.ScrollBarThickness     = 6
+Scroll.CanvasSize             = UDim2.new()
+Scroll.AutomaticCanvasSize    = Enum.AutomaticSize.Y
+Scroll.Parent                 = Main
 
 local Layout = Instance.new("UIListLayout")
-Layout.Padding       = UDim.new(0, 6)
-Layout.SortOrder     = Enum.SortOrder.LayoutOrder
-Layout.Parent        = Scroll
+Layout.Padding   = UDim.new(0, 6)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout.Parent    = Scroll
 
 local Pad = Instance.new("UIPadding")
 Pad.PaddingTop    = UDim.new(0, 4)
 Pad.PaddingBottom = UDim.new(0, 4)
 Pad.Parent        = Scroll
 
--- Status line
 local Status = Instance.new("TextLabel")
 Status.Size                   = UDim2.new(1, -16, 0, 26)
 Status.Position               = UDim2.new(0, 8, 1, -32)
@@ -178,9 +173,7 @@ end
 local COLOR_OFF = Color3.fromRGB(60, 56, 80)
 local COLOR_ON  = Color3.fromRGB(70, 200, 110)
 
-local function status(msg)
-	Status.Text = " " .. tostring(msg)
-end
+local function status(msg) Status.Text = " " .. tostring(msg) end
 
 local order = 0
 local function makeSection(text)
@@ -210,11 +203,9 @@ local function makeToggle(name, onToggle)
 	btn.AutoButtonColor  = true
 	btn.LayoutOrder      = order
 	btn.Parent           = Scroll
-
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(0, 8)
 	c.Parent = btn
-
 	local state = false
 	btn.Activated:Connect(function()
 		state = not state
@@ -239,11 +230,9 @@ local function makeButton(name, onClick)
 	btn.AutoButtonColor  = true
 	btn.LayoutOrder      = order
 	btn.Parent           = Scroll
-
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(0, 8)
 	c.Parent = btn
-
 	btn.Activated:Connect(function()
 		local ok, err = pcall(onClick)
 		if not ok then status("ERR: " .. tostring(err)) end
@@ -251,7 +240,7 @@ local function makeButton(name, onClick)
 	return btn
 end
 
--- Returns an onToggle(state) that drives a looping coroutine.
+-- Looping toggle driver
 local function loopFactory(tickFn, delay)
 	delay = delay or 0.5
 	local thread
@@ -272,19 +261,77 @@ local function loopFactory(tickFn, delay)
 end
 
 -- =========================================================
--- CHEATS
+-- Static data
 -- =========================================================
+local TIME_IDS = { "r5m", "r10m", "r15m", "r30m", "r45m", "r1h", "r2h", "r3h" }
+local BADGES   = { "Common", "Special", "Epic", "Legendary", "Mythic" }
 
+local CRAFT_CHAIN = {
+	{"Common", "Special"}, {"Special", "Epic"}, {"Epic", "Legendary"},
+	{"Legendary", "Food"}, {"Food", "IRL"}, {"IRL", "Mythic"},
+	{"Mythic", "GOD"}, {"Mythic", "EVIL"},
+}
+local CRAFT_VARIANTS = {"Normal", "Shiny", "Gold", "Void"}
+
+local CODE_LIST = {
+	"CHIIKAWA", "CHIIKAWAS", "RELEASE", "UPDATE", "UPDATE1", "UPDATE2",
+	"UPDATE3", "SUMMER", "WINTER", "EVENT", "ANIME", "VIDEOGAMES",
+	"FREE", "FREEPADLOCK", "FREELUCK", "TWITTER", "DISCORD", "GROUP",
+	"SUB2CHIIKAWA", "CHII", "HACHIWARE", "USAGI", "RABBIT", "CAT",
+	"RELEASE2024", "RELEASE2025", "RELEASE2026", "1MVISITS", "100K",
+	"LIKE", "LIKES", "BOOST", "LUCKY", "RARE", "MYTHIC",
+	"SECRET", "GOD", "EVIL", "POG", "GG", "EZ", "RNG",
+}
+
+local SLOTS = {
+	"chiikawa1","chiikawa2","chiikawa3","chiikawa4","chiikawa5","chiikawa6",
+	"chiikawa7","chiikawa8","chiikawa9","chiikawa10","chiikawa11","chiikawa12",
+	"chiikawa13","chiikawa14","chiikawa15","chiikawa16","chiikawa17","chiikawa18",
+	"chiikawa19","chiikawa20","chiikawa21","chiikawa22","chiikawa23","chiikawa24",
+	"chiikawa25","chiikawa26","chiikawa27","chiikawa28","chiikawa29","chiikawa30",
+	"chiikawa31",
+}
+
+-- =========================================================
+-- SPIN / FARM
+-- =========================================================
 makeSection("-- SPIN / FARM --")
 
-makeToggle("OP Auto-Spin (fast)", loopFactory(function()
+makeToggle("Auto-Spin (fast)", loopFactory(function()
 	invokeRemote("TirarRuleta")
-end, 0.05))
+end, 0.1))
 
 makeToggle("Auto-Spin (safe)", loopFactory(function()
 	invokeRemote("TirarRuleta")
 end, 0.5))
 
+-- =========================================================
+-- WHEELS & EVENTS
+-- =========================================================
+makeSection("-- WHEELS & EVENTS --")
+
+-- Free prize wheel (Padlock/Tickets/MegaRolls/Money) — beats 6.8s cooldown
+makeToggle("Auto Prize Wheel", loopFactory(function()
+	invokeRemote("TirarRuletaPremios")
+end, 7))
+
+-- Event roulette (VIDEOGAMES / ANIME)
+makeToggle("Auto Event Spin", loopFactory(function()
+	invokeRemote("TirarRuletaEvento")
+end, 1))
+
+makeButton("Read Event Status", function()
+	local ok, res = invokeRemote("EventoEstado")
+	if ok and type(res) == "table" then
+		status("Event: " .. HttpService:JSONEncode(res):sub(1, 60))
+	else
+		status("Event: no data")
+	end
+end)
+
+-- =========================================================
+-- EARNINGS / CLAIMS
+-- =========================================================
 makeSection("-- EARNINGS --")
 
 makeToggle("Auto Offline Claim", loopFactory(function()
@@ -292,12 +339,19 @@ makeToggle("Auto Offline Claim", loopFactory(function()
 	fireRemote("OfflineClaim", "x3")
 end, 1))
 
-local TIME_IDS = { "r5m", "r10m", "r15m", "r30m", "r45m", "r1h", "r2h", "r3h" }
 makeToggle("Auto Time Rewards", loopFactory(function()
-	for _, id in ipairs(TIME_IDS) do
-		fireRemote("RecompensaTiempoClaim", id)
-	end
+	for _, id in ipairs(TIME_IDS) do fireRemote("RecompensaTiempoClaim", id) end
 end, 5))
+
+makeButton("Claim Secret (Hachi :3)", function()
+	local ok, res = invokeRemote("ReclamarSecret")
+	status("Secret: " .. tostring(res and res.ok or "fired"))
+end)
+
+-- =========================================================
+-- UPGRADES / SHOP
+-- =========================================================
+makeSection("-- UPGRADES / SHOP --")
 
 makeToggle("Auto-Buy Upgrades", loopFactory(function()
 	fireRemote("ComprarMejora", "Suerte")
@@ -305,11 +359,41 @@ makeToggle("Auto-Buy Upgrades", loopFactory(function()
 	fireRemote("ComprarMejora", "Rolls")
 end, 0.5))
 
-makeButton("Claim Secret (Hachi :3)", function()
-	local ok, res = invokeRemote("ReclamarSecret")
-	status("Secret: " .. tostring(res and res.ok or "fired"))
-end)
+makeToggle("Auto-Expand Base", loopFactory(function()
+	fireRemote("ComprarExpandir")
+end, 1))
 
+makeToggle("Auto-Buy Catalogue", loopFactory(function()
+	fireRemote("CatalogoComprar")
+end, 1))
+
+makeButton("Open Catalogue", function() fireRemote("AbrirCatalogo") end)
+makeButton("Open Crafting", function() fireRemote("AbrirCrafteo") end)
+makeButton("Open Expand Menu", function() fireRemote("AbrirExpandir") end)
+
+-- =========================================================
+-- AUTO-CRAFT
+-- =========================================================
+makeSection("-- AUTO-CRAFT --")
+
+makeToggle("Auto-Craft (full chain)", loopFactory(function()
+	for _, step in ipairs(CRAFT_CHAIN) do
+		for _, var in ipairs(CRAFT_VARIANTS) do
+			invokeRemote("Craftear", step[1], var, step[2])
+		end
+	end
+end, 0.5))
+
+makeToggle("Auto-Craft -> GOD/EVIL", loopFactory(function()
+	for _, var in ipairs(CRAFT_VARIANTS) do
+		invokeRemote("Craftear", "Mythic", var, "GOD")
+		invokeRemote("Craftear", "Mythic", var, "EVIL")
+	end
+end, 0.5))
+
+-- =========================================================
+-- REBIRTH
+-- =========================================================
 makeSection("-- REBIRTH --")
 
 makeToggle("Auto-Rebirth (spam)", loopFactory(function()
@@ -326,105 +410,182 @@ makeToggle("Auto-Rebirth (keep 2)", loopFactory(function()
 	if #picks >= 2 then invokeRemote("HacerRebirth", picks) end
 end, 2))
 
-makeSection("-- BADGES / MISC --")
+-- =========================================================
+-- COLLECTION / EQUIP
+-- =========================================================
+makeSection("-- COLLECTION / EQUIP --")
 
-local BADGES = { "Common", "Special", "Epic", "Legendary", "Mythic" }
 makeButton("Claim All Badges", function()
 	for _, b in ipairs(BADGES) do fireRemote("OtorgarBadge", b, true) end
 	status("Fired all badge claims.")
 end)
 
-makeButton("Mark News Read", function()
-	fireRemote("NovedadesVistas")
-	status("News marked read.")
+-- Server-side EquipBest toggle (real)
+makeButton("Force EquipBest ON (server)", function()
+	fireRemote("EquipBestToggle", true)
+	fireRemote("EquipBestPedirEstado")
+	status("EquipBest forced server-side.")
 end)
 
-makeButton("Force Save Config", function()
-	fireRemote("GuardarConfiguraciones")
-	status("Config save fired.")
+makeToggle("Auto-Refresh EquipBest", loopFactory(function()
+	fireRemote("EquipBestPedirEstado")
+end, 3))
+
+-- Padlock every filled slot (protect from rebirth wipe)
+makeToggle("Auto-Padlock All Slots", loopFactory(function()
+	local padlock = LocalPlayer:GetAttribute("Padlocks") or 0
+	if padlock <= 0 then return end
+	local slots = LocalPlayer:FindFirstChild("Slots")
+	if not slots then return end
+	for _, slot in ipairs(slots:GetChildren()) do
+		if slot.Value and slot.Value ~= "" then
+			fireRemote("UsarPadlock", slot.Name)
+		end
+	end
+end, 5))
+
+-- Equip best owned chiikawa into every unlocked slot
+makeToggle("Auto-Equip Best Everywhere", loopFactory(function()
+	local obtained = LocalPlayer:FindFirstChild("ChiikawasObtenidos")
+	if not obtained then return end
+	local best = nil
+	for _, c in ipairs(obtained:GetChildren()) do
+		best = c.Name  -- pick first owned; EquipBest server handles "best"
+		break
+	end
+	if best then
+		for _, slotName in ipairs(SLOTS) do
+			fireRemote("EquiparChiikawa", slotName, best)
+		end
+	end
+end, 5))
+
+-- =========================================================
+-- CODES
+-- =========================================================
+makeSection("-- CODE REDEEMER --")
+
+local codeIndex = 1
+makeButton("Brute Codes (batch 10)", function()
+	local tried = 0
+	for _ = 1, 10 do
+		local code = CODE_LIST[codeIndex]
+		codeIndex = codeIndex + 1
+		if codeIndex > #CODE_LIST then codeIndex = 1 end
+		if code then
+			local ok, res = invokeRemote("CanjearCodigo", code)
+			tried = tried + 1
+			if ok and type(res) == "table" and res.ok then
+				status("CODE WORKED: " .. code)
+				return
+			end
+		end
+	end
+	status("Tried " .. tried .. " codes (none worked).")
 end)
 
-makeSection("-- LOCAL ATTR EXPLOITS --")
+makeToggle("Auto-Brute Codes", loopFactory(function()
+	local code = CODE_LIST[codeIndex]
+	codeIndex = codeIndex + 1
+	if codeIndex > #CODE_LIST then codeIndex = 1 end
+	if code then
+		local ok, res = invokeRemote("CanjearCodigo", code)
+		if ok and type(res) == "table" and res.ok then
+			status("CODE WORKED: " .. code)
+		end
+	end
+end, 1))
 
-makeToggle("SuerteMult = 1000", function(on)
-	LocalPlayer:SetAttribute("SuerteMult", on and 1000 or nil)
+-- =========================================================
+-- TRADES
+-- =========================================================
+makeSection("-- TRADES --")
+
+makeToggle("Auto-Accept Trades", loopFactory(function()
+	-- fire accept for any pending invite (server validates)
+	fireRemote("Tradeo_ResponderInvitacion", 0, true)
+end, 2))
+
+makeButton("Toggle Trade Requests", function()
+	local cur = LocalPlayer:GetAttribute("AceptaTradeos")
+	if cur == nil then cur = true end
+	fireRemote("Tradeo_SetAcepta", not cur)
+	status("Trade requests toggled.")
 end)
 
-makeToggle("VIP (local)", function(on)
-	LocalPlayer:SetAttribute("VIP", on and true or nil)
+-- =========================================================
+-- STEAL / ESP  (reads replicated Slots data + triggers server prompts)
+-- =========================================================
+makeSection("-- STEAL / ESP --")
+
+makeButton("ESP: List Steal Targets", function()
+	local out = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then
+			local slots = p:FindFirstChild("Slots")
+			if slots then
+				for _, s in ipairs(slots:GetChildren()) do
+					if s.Value and s.Value ~= "" then
+						table.insert(out, p.DisplayName .. ":" .. s.Name .. "=" .. s.Value)
+					end
+				end
+			end
+		end
+	end
+	local txt = table.concat(out, " | "):sub(1, 200)
+	status(#out > 0 and (#out .. " slots | " .. txt) or "No targets.")
+	print("[Chiikawa ESP] " .. table.concat(out, "\n"))
 end)
 
-makeToggle("StarterMitadPrecio", function(on)
-	LocalPlayer:SetAttribute("StarterMitadPrecio", on and true or nil)
-end)
-
-makeToggle("StarterX2Suerte", function(on)
-	LocalPlayer:SetAttribute("StarterX2Suerte", on and true or nil)
-end)
-
-makeToggle("EquipBestOn", function(on)
-	LocalPlayer:SetAttribute("EquipBestOn", on and true or nil)
-end)
-
-makeToggle("AceptaTradeos", function(on)
-	LocalPlayer:SetAttribute("AceptaTradeos", on and true or nil)
-	fireRemote("Tradeo_SetAcepta", on and true or false)
-end)
-
-makeToggle("Free Spin (cost=0)", function(on)
-	if on then
-		LocalPlayer:SetAttribute("CostoTiradaExacto", 0)
-		LocalPlayer:SetAttribute("StarterMitadPrecio", true)
+-- Trigger a ProximityPrompt (executor func if available, else manual)
+local function triggerPrompt(prompt)
+	if fireproximityprompt then
+		pcall(fireproximityprompt, prompt, 0)
 	else
-		LocalPlayer:SetAttribute("CostoTiradaExacto", nil)
-		LocalPlayer:SetAttribute("StarterMitadPrecio", nil)
+		pcall(function()
+			prompt.HoldDuration = 0
+			prompt:InputHoldBegin()
+			task.wait(0.05)
+			prompt:InputHoldEnd()
+		end)
 	end
-end)
-
-makeSection("-- FAKE BOOSTS (local JSON) --")
-
-local function injectBoost(tipo, pct, mins)
-	mins = mins or 600
-	local cur = LocalPlayer:GetAttribute("BoostsTemporalesJSON") or "[]"
-	local ok, list = pcall(function() return HttpService:JSONDecode(cur) end)
-	list = (ok and type(list) == "table") and list or {}
-	table.insert(list, { tipo = tipo, porcentaje = pct, expira = os.time() + mins * 60 })
-	LocalPlayer:SetAttribute("BoostsTemporalesJSON", HttpService:JSONEncode(list))
 end
 
-makeButton("Fake Luck Boost", function()
-	injectBoost("Suerte", 9999, 600)
-	status("Local luck boost injected.")
-end)
-
-makeButton("Fake Money Boost", function()
-	injectBoost("Dinero", 9999, 600)
-	status("Local money boost injected.")
-end)
-
-makeButton("Fake x5 Rolls", function()
-	injectBoost("Rolls", 5, 600)
-	status("Local x5 rolls injected.")
-end)
-
-makeSection("-- SERVER BOOSTS (try) --")
-
-local function setServerBoost(tipo, mult)
-	local folder = ReplicatedStorage:FindFirstChild("ServerBoosts")
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = "ServerBoosts"
-		folder.Parent = ReplicatedStorage
+makeToggle("Auto-Steal (walk+trigger)", loopFactory(function()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum then return end
+	local bases = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("BASES")
+	if not bases then return end
+	local bestPrompt, bestDist = nil, 9999
+	for _, base in ipairs(bases:GetChildren()) do
+		if base:GetAttribute("DuenoUserId") ~= LocalPlayer.UserId then
+			for _, desc in ipairs(base:GetDescendants()) do
+				if desc:IsA("ProximityPrompt") and desc.Name == "PromptRobo" and desc.Enabled then
+					local dist = (desc.WorldPivot.Position - hrp.Position).Magnitude
+					if dist < bestDist then
+						bestDist = dist
+						bestPrompt = desc
+					end
+				end
+			end
+		end
 	end
-	folder:SetAttribute("Mult" .. tipo, mult)
-	folder:SetAttribute("Expira" .. tipo, os.time() + 36000)
-end
+	if bestPrompt then
+		if bestDist > 8 then
+			hum:MoveTo(bestPrompt.WorldPivot.Position)
+		else
+			triggerPrompt(bestPrompt)
+		end
+	end
+end, 0.5))
 
-makeButton("x5 Server Luck", function() setServerBoost("Suerte", 5) status("Server luck set (local).") end)
-makeButton("x5 Server Money", function() setServerBoost("Dinero", 5) status("Server money set (local).") end)
-makeButton("x5 Server Velocity", function() setServerBoost("Velocidad", 5) status("Server velocity set (local).") end)
-
-makeSection("-- PLAYER --")
+-- =========================================================
+-- MOVEMENT  (real character replication — actually moves you server-side)
+-- =========================================================
+makeSection("-- MOVEMENT --")
 
 makeToggle("Speed (WalkSpeed 100)", function(on)
 	local function apply()
@@ -492,179 +653,12 @@ makeButton("TP to Shop", function()
 	end
 end)
 
-makeSection("-- TRADES --")
-
-makeToggle("Auto-Accept Trades (try)", loopFactory(function()
-	fireRemote("Tradeo_ResponderInvitacion", 0, true)
-end, 2))
-
-makeButton("Toggle Trade Requests", function()
-	local cur = LocalPlayer:GetAttribute("AceptaTradeos")
-	if cur == nil then cur = true end
-	fireRemote("Tradeo_SetAcepta", not cur)
-	status("Trade requests toggled.")
-end)
-
 -- =========================================================
--- WHEELS & EVENTS
+-- OP COMBOS
 -- =========================================================
-makeSection("-- WHEELS & EVENTS --")
+makeSection("-- OP COMBOS --")
 
--- Free prize wheel (Padlock/Tickets/MegaRolls/Money) — beats 6.8s cooldown
-makeToggle("Auto Prize Wheel", loopFactory(function()
-	invokeRemote("TirarRuletaPremios")
-end, 7))
-
--- Event roulette (VIDEOGAMES / ANIME rarity)
-makeToggle("Auto Event Spin", loopFactory(function()
-	invokeRemote("TirarRuletaEvento")
-end, 1))
-
-makeButton("Read Event Status", function()
-	local ok, res = invokeRemote("EventoEstado")
-	if ok and type(res) == "table" then
-		status("Event: " .. HttpService:JSONEncode(res):sub(1, 60))
-	else
-		status("Event: no data")
-	end
-end)
-
--- =========================================================
--- AUTO-CRAFT
--- =========================================================
-makeSection("-- AUTO-CRAFT --")
-
-local CRAFT_CHAIN = {
-	{"Common", "Special"}, {"Special", "Epic"}, {"Epic", "Legendary"},
-	{"Legendary", "Food"}, {"Food", "IRL"}, {"IRL", "Mythic"},
-	{"Mythic", "GOD"}, {"Mythic", "EVIL"},
-}
-local CRAFT_VARIANTS = {"Normal", "Shiny", "Gold", "Void"}
-
-makeToggle("Auto-Craft (all chain)", loopFactory(function()
-	for _, step in ipairs(CRAFT_CHAIN) do
-		for _, var in ipairs(CRAFT_VARIANTS) do
-			invokeRemote("Craftear", step[1], var, step[2])
-		end
-	end
-end, 0.5))
-
-makeToggle("Auto-Craft -> GOD/EVIL", loopFactory(function()
-	for _, var in ipairs(CRAFT_VARIANTS) do
-		invokeRemote("Craftear", "Mythic", var, "GOD")
-		invokeRemote("Craftear", "Mythic", var, "EVIL")
-	end
-end, 0.5))
-
--- =========================================================
--- BASE / SHOP
--- =========================================================
-makeSection("-- BASE / SHOP --")
-
-makeToggle("Auto-Expand Base", loopFactory(function()
-	fireRemote("ComprarExpandir")
-end, 1))
-
-makeToggle("Auto-Buy Catalogue", loopFactory(function()
-	fireRemote("CatalogoComprar")
-end, 1))
-
-makeButton("Open Catalogue", function() fireRemote("AbrirCatalogo") end)
-makeButton("Open Crafting", function() fireRemote("AbrirCrafteo") end)
-makeButton("Open Expand Menu", function() fireRemote("AbrirExpandir") end)
-
--- =========================================================
--- TUTORIAL / EQUIPBEST
--- =========================================================
-makeSection("-- TUTORIAL / EQUIPBEST --")
-
-makeButton("Skip Tutorial", function()
-	fireRemote("SetTutorialCompletado")
-	LocalPlayer:SetAttribute("TutorialCompletado", true)
-	LocalPlayer:SetAttribute("TutorialRuletaUsada", true)
-	LocalPlayer:SetAttribute("PerfilCargado", true)
-	status("Tutorial force-completed.")
-end)
-
-makeButton("Force EquipBest ON (server)", function()
-	fireRemote("EquipBestToggle", true)
-	fireRemote("EquipBestPedirEstado")
-	status("EquipBest forced server-side.")
-end)
-
-makeToggle("Auto-Refresh EquipBest", loopFactory(function()
-	fireRemote("EquipBestPedirEstado")
-end, 3))
-
--- =========================================================
--- PADLOCK PROTECTION
--- =========================================================
-makeSection("-- PADLOCK PROTECTION --")
-
-makeToggle("Auto-Padlock All Slots", loopFactory(function()
-	local padlock = LocalPlayer:GetAttribute("Padlocks") or 0
-	if padlock <= 0 then return end
-	local slots = LocalPlayer:FindFirstChild("Slots")
-	if not slots then return end
-	for _, slot in ipairs(slots:GetChildren()) do
-		if slot.Value and slot.Value ~= "" then
-			fireRemote("UsarPadlock", slot.Name)
-		end
-	end
-end, 5))
-
--- =========================================================
--- CODE REDEEMER
--- =========================================================
-makeSection("-- CODE REDEEMER --")
-
-local CODE_LIST = {
-	"CHIIKAWA", "CHIIKAWAS", "RELEASE", "UPDATE", "UPDATE1", "UPDATE2",
-	"UPDATE3", "SUMMER", "WINTER", "EVENT", "ANIME", "VIDEOGAMES",
-	"FREE", "FREEPADLOCK", "FREELUCK", "TWITTER", "DISCORD", "GROUP",
-	"SUB2CHIIKAWA", "CHII", "HACHIWARE", "USAGI", "RABBIT", "CAT",
-	"RELEASE2024", "RELEASE2025", "RELEASE2026", "1MVISITS", "100K",
-	"LIKE", "LIKES", "FAV", "BOOST", "LUCKY", "RARE", "MYTHIC",
-	"SECRET", "GOD", "EVIL", "POG", "GG", "EZ", "RNG",
-}
-
-local codeIndex = 1
-makeButton("Brute Codes (batch 10)", function()
-	local tried = 0
-	for _ = 1, 10 do
-		local code = CODE_LIST[codeIndex]
-		codeIndex = codeIndex + 1
-		if codeIndex > #CODE_LIST then codeIndex = 1 end
-		if code then
-			local ok, res = invokeRemote("CanjearCodigo", code)
-			tried = tried + 1
-			if ok and type(res) == "table" and res.ok then
-				status("CODE WORKED: " .. code)
-				return
-			end
-		end
-	end
-	status("Tried " .. tried .. " codes (none worked).")
-end)
-
-makeToggle("Auto-Brute Codes", loopFactory(function()
-	local code = CODE_LIST[codeIndex]
-	codeIndex = codeIndex + 1
-	if codeIndex > #CODE_LIST then codeIndex = 1 end
-	if code then
-		local ok, res = invokeRemote("CanjearCodigo", code)
-		if ok and type(res) == "table" and res.ok then
-			status("CODE WORKED: " .. code)
-		end
-	end
-end, 1))
-
--- =========================================================
--- SERVER-SIDE OP COMBOS
--- =========================================================
-makeSection("-- SERVER-SIDE OP --")
-
--- Full auto-farm combo: spin + wheel + offline + time + upgrades
+-- Full auto-farm: spin + wheel + offline + time + upgrades all at once
 makeToggle("FULL AUTO-FARM (everything)", function(on)
 	if on then
 		_farm_loops = {}
@@ -727,7 +721,7 @@ makeToggle("Rebirth Farm Loop", function(on)
 	end
 end)
 
--- Fire every safe remote at once
+-- One-click: fire every real remote at once
 makeButton("Fire All Remotes (panic)", function()
 	local remotes = {
 		{"OfflineClaim", "normal"}, {"OfflineClaim", "x3"},
@@ -745,75 +739,6 @@ makeButton("Fire All Remotes (panic)", function()
 end)
 
 -- =========================================================
--- STEAL / ESP
--- =========================================================
-makeSection("-- STEAL / ESP --")
-
-makeButton("ESP: List Steal Targets", function()
-	local out = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer then
-			local slots = p:FindFirstChild("Slots")
-			if slots then
-				for _, s in ipairs(slots:GetChildren()) do
-					if s.Value and s.Value ~= "" then
-						table.insert(out, p.DisplayName .. ":" .. s.Name .. "=" .. s.Value)
-					end
-				end
-			end
-		end
-	end
-	local txt = table.concat(out, " | "):sub(1, 200)
-	status(#out > 0 and (#out .. " slots | " .. txt) or "No targets.")
-	print("[Chiikawa ESP] " .. table.concat(out, "\n"))
-end)
-
--- Trigger a ProximityPrompt (uses executor func if available, else manual)
-local function triggerPrompt(prompt)
-	if fireproximityprompt then
-		pcall(fireproximityprompt, prompt, 0)
-	else
-		pcall(function()
-			prompt.HoldDuration = 0
-			prompt:InputHoldBegin()
-			task.wait(0.05)
-			prompt:InputHoldEnd()
-		end)
-	end
-end
-
-makeToggle("Auto-Steal (walk+trigger)", loopFactory(function()
-	local char = LocalPlayer.Character
-	if not char then return end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum then return end
-	local bases = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("BASES")
-	if not bases then return end
-	local bestPrompt, bestDist = nil, 9999
-	for _, base in ipairs(bases:GetChildren()) do
-		if base:GetAttribute("DuenoUserId") ~= LocalPlayer.UserId then
-			for _, desc in ipairs(base:GetDescendants()) do
-				if desc:IsA("ProximityPrompt") and desc.Name == "PromptRobo" and desc.Enabled then
-					local dist = (desc.WorldPivot.Position - hrp.Position).Magnitude
-					if dist < bestDist then
-						bestDist = dist
-						bestPrompt = desc
-					end
-				end
-			end
-		end
-	end
-	if bestPrompt then
-		if bestDist > 8 then
-			hum:MoveTo(bestPrompt.WorldPivot.Position)
-		else
-			triggerPrompt(bestPrompt)
-		end
-	end
-end, 0.5))
-
--- =========================================================
 -- Window controls
 -- =========================================================
 CloseBtn.Activated:Connect(function() gui.Enabled = false end)
@@ -826,4 +751,4 @@ UserInputService.InputBegan:Connect(function(input, gpe)
 end)
 
 status("Loaded. RightCtrl to toggle.")
-print("[Chiikawa Cheat] Loaded. Press RightCtrl to toggle the menu.")
+print("[Chiikawa Cheat] Loaded (server-side edition). Press RightCtrl to toggle the menu.")
